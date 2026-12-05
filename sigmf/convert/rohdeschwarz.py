@@ -14,6 +14,7 @@ import logging
 import tarfile
 import getpass
 import tempfile
+import re
 from defusedxml.ElementTree import parse
 
 from datetime import datetime, timedelta, timezone
@@ -228,9 +229,9 @@ def _build_metadata(xml_path: Path) -> Tuple[dict, dict, list, int]:
     validate_rohdeschwarz(xml_path)
 
     # extract and convert required fields that were previously validated
-
-    # TODO: R&S files don't have a center frequency field, so maybe add a comment about this being an SA or Oscilloscope capture.
-    center_frequency = float("0")
+    
+    # R&S spectrum analyzer exports store the center frequency in UserData, otherwise use 0
+    center_frequency = float(_text_of(root, "UserData/RohdeSchwarz/SpectrumAnalyzer/CenterFrequency") or 0)
 
     numberofchannels_raw = _text_of(root, "NumberOfChannels")
 
@@ -321,7 +322,7 @@ def _build_metadata(xml_path: Path) -> Tuple[dict, dict, list, int]:
             log.warning(f"could not parse Samples: {sample_count_raw}")
 
     # calculate sample count using the original IQ data file size
-    sample_count_calculated = filesize // frame_bytes
+    sample_count_calculated = filesize // (frame_bytes * numberofchannels)
     log.debug("sample count: %d", sample_count_calculated)
 
     if sample_count != sample_count_calculated:
@@ -339,6 +340,16 @@ def _build_metadata(xml_path: Path) -> Tuple[dict, dict, list, int]:
 # +++++++++++++++++++++++++++++++++++++++++++++++
         dt = datetime.fromtimestamp(secs, tz=timezone.utc)
         iso_8601_string = f"{dt:%Y-%m-%dT%H:%M:%S}.{rem_ns:09d}Z"
+    elif _text_of(root, "DateTime"):
+        # R&S writes e.g. 2025-10-07T16:33:36.9977308+02:00; Python < 3.11 needs 6 digits and no "Z"
+        datetime_raw = re.sub(r"(\.\d{6})\d+", r"\1", _text_of(root, "DateTime").replace("Z", "+00:00"))
+        try:
+            dt = datetime.fromisoformat(datetime_raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)  # no offset given, assume UTC
+            iso_8601_string = dt.astimezone(timezone.utc).strftime(SIGMF_DATETIME_ISO8601_FMT)
+        except ValueError:
+            log.warning(f"could not parse DateTime: {datetime_raw}")
     # base global metadata
     global_md = {
         sigmf.AUTHOR_KEY: getpass.getuser(),
@@ -534,7 +545,7 @@ def rohdeschwarz_to_sigmf(
 
             # convert iq data and write to temp directory
             try:
-                iq_data = convert_iq_data(data_file_path, sample_count)
+                iq_data = convert_iq_data(data_file_path, sample_count * global_info[sigmf.NUM_CHANNELS_KEY])
             except Exception as e:
                 raise SigMFConversionError(f"Failed to convert or parse IQ data values: {e}") from e
 
@@ -571,7 +582,7 @@ def rohdeschwarz_to_sigmf(
         log.info(f"data_file_path: {data_file_path}")
 
         try:
-            iq_data = convert_iq_data(data_file_path, sample_count)
+            iq_data = convert_iq_data(data_file_path, sample_count * global_info[sigmf.NUM_CHANNELS_KEY])
         except Exception as e:
             raise SigMFConversionError(f"Failed to convert or parse IQ data values: {e}") from e
 

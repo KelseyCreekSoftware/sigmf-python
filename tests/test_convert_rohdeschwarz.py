@@ -288,3 +288,35 @@ def test_validate_rohdeschwarz_accepts_valid_metadata(tmp_path, num_channels, da
     
     # Should not raise
     validate_rohdeschwarz(xml_path)
+
+
+
+# XML set like real R&S iq.tar files
+RS_XML = """<RS_IQ_TAR_FileFormat fileFormatVersion="2">
+  <DateTime>2025-10-07T16:33:36.9977308+02:00</DateTime>
+  <Samples>2</Samples>
+  <Clock unit="Hz">10000</Clock>
+  <Format>complex</Format>
+  <DataType>float32</DataType>
+  <ScalingFactor unit="V">1</ScalingFactor>
+  <NumberOfChannels>2</NumberOfChannels>
+  <DataFilename>File.complex.1ch.float32</DataFilename>
+  <UserData><RohdeSchwarz><SpectrumAnalyzer>
+    <CenterFrequency unit="Hz">868300000</CenterFrequency>
+  </SpectrumAnalyzer></RohdeSchwarz></UserData>
+</RS_IQ_TAR_FileFormat>"""
+
+
+def test_real_rs_layout_datetime_frequency_and_channels(tmp_path):
+    # 2 samples x 2 channels, interleaved by channel
+    tar_path = _write_rohdeschwarz_tar(tmp_path, xml_content=RS_XML, iq_values=np.arange(8, dtype=np.float32))
+    xml_path = extract_iq_tar_to_directory(tar_path, tmp_path / "extracted")
+
+    _, capture_info, annotations, sample_count = _build_metadata(xml_path)
+    assert sample_count == 2
+    assert annotations[0][sigmf.SAMPLE_COUNT_KEY] == 2
+    assert capture_info[sigmf.DATETIME_KEY] == "2025-10-07T14:33:36.997730Z"
+    assert capture_info[sigmf.FREQUENCY_KEY] == 868.3e6
+
+    meta = rohdeschwarz_to_sigmf(tar_path, out_path=tmp_path / "out" / "recording")
+    np.testing.assert_array_equal(meta.read_samples(), [[0 + 1j, 2 + 3j], [4 + 5j, 6 + 7j]])
